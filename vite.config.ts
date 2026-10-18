@@ -7,11 +7,12 @@
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
 export default defineConfig({
+  nitro: { preset: "netlify" },
   vite: {
     server: {
       proxy: {
         "/api": {
-          target: "https://api.clean-match.co.ke",
+          target: "http://192.168.100.3:8000",
           changeOrigin: true,
           ws: true,
           // Local test API currently presents a self-signed certificate.

@@ -17,7 +17,8 @@ export function isUploadWithinLimit(file: File, maxBytes: number, label: string)
 export function dispatchLiveUrl() {
   const session = getStoredSession();
   if (!session?.access_token) return null;
-  const url = new URL(`${API_BASE_URL}/bookings/dispatch/live`, window.location.origin);
+  const apiOrigin = import.meta.env.VITE_API_ORIGIN || window.location.origin;
+  const url = new URL(`${API_BASE_URL}/bookings/dispatch/live`, apiOrigin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", session.access_token);
   return url.toString();
@@ -554,12 +555,28 @@ export function clearStoredSession() {
 
 async function request<T>(
   path: string,
-  options: RequestInit & { authenticated?: boolean; retry?: boolean } = {},
+  options: RequestInit & {
+    authenticated?: boolean;
+    retry?: boolean;
+    notifySuccess?: boolean;
+  } = {},
 ): Promise<T> {
-  const { authenticated = true, retry = true, headers, ...init } = options;
+  const {
+    authenticated = true,
+    retry = true,
+    notifySuccess = true,
+    headers,
+    ...init
+  } = options;
   const isMutation = !["GET", "HEAD", "OPTIONS"].includes((init.method ?? "GET").toUpperCase());
   const notify = (kind: "success" | "error", message: string) => {
-    if (typeof window !== "undefined" && isMutation) toast[kind](message);
+    if (
+      typeof window !== "undefined" &&
+      isMutation &&
+      (kind !== "success" || notifySuccess)
+    ) {
+      toast[kind](message);
+    }
   };
   let session = getStoredSession();
   if (
@@ -737,6 +754,7 @@ export const usersApi = {
   list: (accountType?: "staff" | "client" | "customer" | "cleaner", search?: string) =>
     request<ApiUser[]>(`/admin/users${query({ account_type: accountType, search })}`),
   staffPhotoUrl: (id: string) => request<{ url: string }>(`/users/${id}/profile-photo-url`),
+  profilePhotoUrl: (id: string) => request<{ url: string }>(`/users/${id}/profile-photo-url`),
   uploadStaffPhoto: (id: string, photo: File) => {
     const body = new FormData();
     body.append("photo", photo);
@@ -1103,31 +1121,24 @@ export const cleanersApi = {
     request<CleanerSkill>(`/cleaners/skills/${id}`, { method: "DELETE" }),
 };
 export const servicesApi = {
-  list: async (includeInactive = false) => {
-    const services = await request<Service[]>(`/services${includeInactive ? "?include_inactive=true" : ""}`);
-    return Promise.all(services.map(async (service) => {
-      if (!service.image_url) return service;
-      try { return { ...service, image_url: (await request<{ url: string }>(`/services/${service.id}/image-url`)).url }; }
-      catch { return { ...service, image_url: null }; }
-    }));
-  },
-  get: async (id: string) => {
-    const service = await request<Service>(`/services/${id}`);
-    if (!service.image_url) return service;
-    try { return { ...service, image_url: (await request<{ url: string }>(`/services/${id}/image-url`)).url }; }
-    catch { return { ...service, image_url: null }; }
-  },
+  list: (includeInactive = false) =>
+    request<Service[]>(`/services${includeInactive ? "?include_inactive=true" : ""}`),
+  get: (id: string) => request<Service>(`/services/${id}`),
   create: (body: Record<string, unknown>) => request<Service>("/services", json("POST", body)),
-  uploadImage: async (id: string, image: File) => {
+  uploadImage: (id: string, image: File, options: { notifySuccess?: boolean } = {}) => {
     const body = new FormData();
     body.append("image", image);
-    const service = await request<Service>(`/services/${id}/image`, { method: "POST", body });
-    if (!service.image_url) return service;
-    try { return { ...service, image_url: (await request<{ url: string }>(`/services/${id}/image-url`)).url }; }
-    catch { return { ...service, image_url: null }; }
+    return request<Service>(`/services/${id}/image`, {
+      method: "POST",
+      body,
+      ...options,
+    });
   },
-  update: (id: string, body: Record<string, unknown>) =>
-    request<Service>(`/services/${id}`, json("PATCH", body)),
+  update: (
+    id: string,
+    body: Record<string, unknown>,
+    options: { notifySuccess?: boolean } = {},
+  ) => request<Service>(`/services/${id}`, { ...json("PATCH", body), ...options }),
   deactivate: (id: string) => request<Service>(`/services/${id}`, { method: "DELETE" }),
   createPackage: (serviceId: string, body: Record<string, unknown>) =>
     request<ServicePackage>(`/services/${serviceId}/packages`, json("POST", body)),

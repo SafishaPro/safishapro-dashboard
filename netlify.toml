@@ -1,6 +1,10 @@
 [build]
-  command = "bun run build"
+  command = "npm run build"
   publish = "dist"
+
+[build.environment]
+  API_ORIGIN = "https://api.clean-match.co.ke"
+  VITE_API_ORIGIN = "https://api.clean-match.co.ke"
 
 [[redirects]]
   from = "/api/*"

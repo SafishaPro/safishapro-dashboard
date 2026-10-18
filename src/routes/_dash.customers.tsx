@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, History, ShieldBan, MapPin } from "lucide-react";
+import { ChevronLeft, ChevronRight, ShieldBan, MapPin } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import { paymentsApi, usersApi, type AdminUserDetails, type ApiUser, type Paymen
 import { LocationDisplay } from "@/components/location-display";
 import { LocationPicker, type LocationPickerValue } from "@/components/location-picker";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export const Route = createFileRoute("/_dash/customers")({ component: ClientsPage });
 
@@ -25,17 +26,20 @@ function ClientsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [selected, setSelected] = useState<ApiUser | null>(null);
-  const [mode, setMode] = useState<"view" | "edit" | "activity" | null>(null);
+  const [mode, setMode] = useState<"view" | "edit" | null>(null);
   const [details, setDetails] = useState<AdminUserDetails | null>(null);
   const [activity, setActivity] = useState<UserActivity | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banReason, setBanReason] = useState("");
   const [placeholderUrl, setPlaceholderUrl] = useState<string | null>(null);
+  const [clientPhotoUrls, setClientPhotoUrls] = useState<Record<string, string>>({});
 
   const load = async () => {
     try {
       setError(null);
       setUsers(await usersApi.list("client"));
+      setClientPhotoUrls({});
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load clients.");
     }
@@ -58,6 +62,22 @@ function ClientsPage() {
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visibleUsers = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const visibleUserIds = visibleUsers.map((user) => user.id).join(",");
+
+  useEffect(() => {
+    let active = true;
+    const usersOnPage = visibleUsers;
+    Promise.all(usersOnPage.map(async (user) => {
+      try {
+        return [user.id, (await usersApi.profilePhotoUrl(user.id)).url] as const;
+      } catch {
+        return [user.id, ""] as const;
+      }
+    })).then((entries) => {
+      if (active) setClientPhotoUrls((current) => ({ ...current, ...Object.fromEntries(entries) }));
+    });
+    return () => { active = false; };
+  }, [visibleUserIds, users]);
 
   useEffect(() => {
     setPage(1);
@@ -67,16 +87,36 @@ function ClientsPage() {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
 
-  const open = async (user: ApiUser, next: "view" | "edit" | "activity") => {
+  const open = async (user: ApiUser, next: "view" | "edit") => {
     setSelected(user);
     setMode(next);
     setActivity(null);
+    setActivityLoading(false);
     setDetails(null);
+    if (next !== "view") return;
     try {
-      if (next === "view") setDetails(await usersApi.get(user.id));
-      if (next === "activity") setActivity(await usersApi.activity(user.id));
+      const [userDetails, photo] = await Promise.all([
+        usersApi.get(user.id),
+        usersApi.profilePhotoUrl(user.id).catch(() => null),
+      ]);
+      setDetails(userDetails);
+      if (photo?.url) {
+        setClientPhotoUrls((current) => ({ ...current, [user.id]: photo.url }));
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load client information.");
+    }
+  };
+
+  const loadActivity = async (user: ApiUser) => {
+    if (activity || activityLoading) return;
+    setActivityLoading(true);
+    try {
+      setActivity(await usersApi.activity(user.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load client activity.");
+    } finally {
+      setActivityLoading(false);
     }
   };
 
@@ -129,7 +169,7 @@ function ClientsPage() {
                 <TableCell className="font-mono text-xs text-muted-foreground">
                   {String((page - 1) * pageSize + index + 1).padStart(2, "0")}
                 </TableCell>
-                <TableCell><ClientAvatar user={user} placeholderUrl={placeholderUrl} /></TableCell>
+                <TableCell><ClientAvatar user={user} photoUrl={clientPhotoUrls[user.id]} placeholderUrl={placeholderUrl} /></TableCell>
                 <TableCell className="font-medium">{user.full_name}</TableCell>
                 <TableCell>{user.email ?? "—"}</TableCell>
                 <TableCell>{user.phone ?? "—"}</TableCell>
@@ -209,23 +249,22 @@ function ClientsPage() {
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {mode === "activity"
-                ? "Activity history"
-                : mode === "edit"
-                  ? "Edit client"
-                  : "Client details"}
+              {mode === "edit" ? "Edit client" : "Client details"}
             </DialogTitle>
           </DialogHeader>
           {selected && mode === "view" && (
             <Details
               user={details?.user ?? selected}
+              photoUrl={clientPhotoUrls[selected.id]}
               details={details}
               can={can}
               placeholderUrl={placeholderUrl}
               banReason={banReason}
               setBanReason={setBanReason}
               mutate={mutate}
-              openActivity={() => void open(selected, "activity")}
+              activity={activity}
+              activityLoading={activityLoading}
+              loadActivity={() => void loadActivity(details?.user ?? selected)}
             />
           )}
           {selected && mode === "edit" && (
@@ -234,7 +273,6 @@ function ClientsPage() {
               save={(body) => mutate(() => usersApi.update(selected.id, body))}
             />
           )}
-          {selected && mode === "activity" && <Activity activity={activity} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -243,140 +281,208 @@ function ClientsPage() {
 
 function Details({
   user,
+  photoUrl,
   details,
   placeholderUrl,
   can,
   banReason,
   setBanReason,
   mutate,
-  openActivity,
+  activity,
+  activityLoading,
+  loadActivity,
 }: {
   user: ApiUser;
+  photoUrl?: string;
   details: AdminUserDetails | null;
   placeholderUrl: string | null;
   can: (...permissions: string[]) => boolean;
   banReason: string;
   setBanReason: (value: string) => void;
   mutate: (work: () => Promise<ApiUser>) => Promise<void>;
-  openActivity: () => void;
+  activity: UserActivity | null;
+  activityLoading: boolean;
+  loadActivity: () => void;
 }) {
+  const bookings = [...(details?.active_bookings ?? []), ...(details?.past_bookings ?? [])];
+  const subscriptions = [...(details?.active_subscriptions ?? []), ...(details?.past_subscriptions ?? [])];
+
   return (
-    <div className="space-y-5">
-      <div className="flex items-center gap-4 rounded-lg border p-4"><ClientAvatar user={user} placeholderUrl={placeholderUrl} large /><div><h2 className="font-semibold">{user.full_name}</h2><p className="text-sm text-muted-foreground">{user.email ?? user.phone ?? "Client account"}</p></div></div>
-      <div className="grid grid-cols-2 gap-3 text-sm">
-        {[
-          ["Full name", user.full_name],
-          ["Email", user.email],
-          ["Phone", user.phone],
-          ["Username", user.username],
-          ["Role", user.role.name],
-          ["Nationality", user.nationality],
-          ["Last login", user.last_login_at ? new Date(user.last_login_at).toLocaleString() : "—"],
-        ].map(([label, value]) => (
-          <div key={String(label)}>
-            <p className="text-xs text-muted-foreground">{label}</p>
-            <p className="font-medium">{value || "—"}</p>
+    <Tabs
+      defaultValue="personal"
+      className="space-y-4"
+      onValueChange={(tab) => { if (tab === "activity") loadActivity(); }}
+    >
+      <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:grid-cols-5">
+        <TabsTrigger value="personal">Personal Details</TabsTrigger>
+        <TabsTrigger value="bookings">Bookings</TabsTrigger>
+        <TabsTrigger value="payments">Payments</TabsTrigger>
+        <TabsTrigger value="activity">Activity</TabsTrigger>
+        <TabsTrigger value="actions">Actions</TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="personal" className="space-y-4">
+        <div className="flex items-center gap-4 rounded-lg border p-4">
+          <ClientAvatar user={user} photoUrl={photoUrl} placeholderUrl={placeholderUrl} large />
+          <div>
+            <h2 className="font-semibold">{user.full_name}</h2>
+            <p className="text-sm text-muted-foreground">{user.email ?? user.phone ?? "Client account"}</p>
+            <Badge className="mt-2" variant={user.is_active ? "default" : "secondary"}>
+              {user.is_active ? "Active" : "Inactive"}
+            </Badge>
           </div>
-        ))}
-      </div>
-
-      <div className="rounded-lg border p-3">
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <MapPin className="size-3.5 text-blue-900" />
-          Location & City
-        </p>
-        <p className="mt-1 font-medium text-sm">
-          <LocationDisplay
-            lat={user.residency_latitude}
-            lng={user.residency_longitude}
-            city={user.city}
-            fallback="No location provided"
-          />
-        </p>
-      </div>
-
-      {details && (
-        <div className="grid grid-cols-2 gap-3">
-          <Summary label="Active bookings" value={details.active_bookings.length} />
-          <Summary label="Past bookings" value={details.past_bookings.length} />
-          <Summary label="Active subscriptions" value={details.active_subscriptions.length} />
-          <Summary label="Past subscriptions" value={details.past_subscriptions.length} />
         </div>
-      )}
-      {can("payments.read") && <CustomerPayments customerId={user.id} />}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          className="border-blue-950 text-blue-950 hover:bg-blue-50 hover:text-blue-950"
-          onClick={openActivity}
-        >
-          <History className="mr-2 size-4" />
-          Activity history
-        </Button>
-        {user.is_active && can("users.suspend") && (
-          <Button
-            className="bg-amber-500 text-white hover:bg-amber-600"
-            onClick={() => void mutate(() => usersApi.suspend(user.id))}
-          >
-            Suspend
-          </Button>
-        )}
-        {!user.is_active && can("users.reactivate") && (
-          <Button
-            className="bg-emerald-600 text-white hover:bg-emerald-700"
-            onClick={() => void mutate(() => usersApi.reactivate(user.id))}
-          >
-            Reactivate
-          </Button>
-        )}
-        {can("users.delete") && (
-          <Button
-            variant="destructive"
-            onClick={() => {
-              if (window.confirm(`Deactivate ${user.full_name}?`))
-                void mutate(() => usersApi.deactivate(user.id));
-            }}
-          >
-            Deactivate
-          </Button>
-        )}
-      </div>
-      {can("users.ban") && (
-        <div className="rounded-lg border border-destructive/30 p-4">
-          <Label>Ban reason</Label>
-          <Input
-            className="mt-2"
-            value={banReason}
-            onChange={(event) => setBanReason(event.target.value)}
-            placeholder="Reason for banning this account"
-          />
-          <Button
-            className="mt-3"
-            variant="destructive"
-            disabled={!banReason.trim()}
-            onClick={() => void mutate(() => usersApi.ban(user.id, banReason))}
-          >
-            <ShieldBan className="mr-2 size-4" />
-            Ban client
-          </Button>
+        <div className="grid grid-cols-2 gap-3 text-sm">
+          {[
+            ["Full name", user.full_name],
+            ["Email", user.email],
+            ["Phone", user.phone],
+            ["Username", user.username],
+            ["Role", user.role.name],
+            ["Nationality", user.nationality],
+            ["Last login", user.last_login_at ? new Date(user.last_login_at).toLocaleString() : "—"],
+          ].map(([label, value]) => (
+            <div key={String(label)} className="rounded-md border p-3">
+              <p className="text-xs text-muted-foreground">{label}</p>
+              <p className="mt-1 font-medium">{value || "—"}</p>
+            </div>
+          ))}
         </div>
-      )}
-      {can("users.unban") && !user.is_active && (
-        <Button
-          className="bg-emerald-600 text-white hover:bg-emerald-700"
-          onClick={() => void mutate(() => usersApi.unban(user.id))}
-        >
-          Unban and reactivate
-        </Button>
-      )}
+        <div className="rounded-lg border p-3">
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <MapPin className="size-3.5 text-blue-900" /> Location & City
+          </p>
+          <p className="mt-1 text-sm font-medium">
+            <LocationDisplay
+              lat={user.residency_latitude}
+              lng={user.residency_longitude}
+              city={user.city}
+              fallback="No location provided"
+            />
+          </p>
+        </div>
+        {details && (
+          <div className="grid grid-cols-2 gap-3">
+            <Summary label="Active bookings" value={details.active_bookings.length} />
+            <Summary label="Past bookings" value={details.past_bookings.length} />
+            <Summary label="Active subscriptions" value={details.active_subscriptions.length} />
+            <Summary label="Past subscriptions" value={details.past_subscriptions.length} />
+          </div>
+        )}
+      </TabsContent>
+
+      <TabsContent value="bookings" className="space-y-4">
+        {details ? (
+          <>
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="font-medium">Bookings</h3>
+                <span className="text-xs text-muted-foreground">{bookings.length} total</span>
+              </div>
+              {bookings.length ? bookings.map((booking) => <BookingRow key={booking.id} booking={booking} />) : (
+                <p className="rounded-lg border p-4 text-sm text-muted-foreground">No bookings found for this client.</p>
+              )}
+            </section>
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="font-medium">Subscriptions</h3>
+                <span className="text-xs text-muted-foreground">{subscriptions.length} total</span>
+              </div>
+              {subscriptions.length ? subscriptions.map((subscription) => (
+                <div key={subscription.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
+                  <span className="font-mono text-xs">{subscription.id.slice(0, 8).toUpperCase()}</span>
+                  <Badge variant="secondary">{subscription.status.replaceAll("_", " ")}</Badge>
+                </div>
+              )) : <p className="rounded-lg border p-4 text-sm text-muted-foreground">No subscriptions found.</p>}
+            </section>
+          </>
+        ) : <p className="text-sm text-muted-foreground">Loading bookings…</p>}
+      </TabsContent>
+
+      <TabsContent value="payments">
+        {can("payments.read") ? <CustomerPayments customerId={user.id} /> : (
+          <p className="rounded-lg border p-4 text-sm text-muted-foreground">You do not have permission to view payments.</p>
+        )}
+      </TabsContent>
+
+      <TabsContent value="activity">
+        {activityLoading && !activity ? <p className="text-sm text-muted-foreground">Loading activity…</p> : <Activity activity={activity} />}
+      </TabsContent>
+
+      <TabsContent value="actions" className="space-y-4">
+        <div className="rounded-lg border p-4">
+          <h3 className="font-medium">Account status</h3>
+          <p className="mt-1 text-sm text-muted-foreground">Current status: {user.is_active ? "Active" : "Inactive"}</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {user.is_active && can("users.suspend") && (
+              <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => void mutate(() => usersApi.suspend(user.id))}>Suspend</Button>
+            )}
+            {!user.is_active && can("users.reactivate") && (
+              <Button className="bg-emerald-600 text-white hover:bg-emerald-700" onClick={() => void mutate(() => usersApi.reactivate(user.id))}>Reactivate</Button>
+            )}
+            {can("users.delete") && (
+              <Button variant="destructive" onClick={() => {
+                if (window.confirm(`Deactivate ${user.full_name}?`)) void mutate(() => usersApi.deactivate(user.id));
+              }}>Deactivate</Button>
+            )}
+            {can("users.unban") && !user.is_active && (
+              <Button className="bg-emerald-600 text-white hover:bg-emerald-700" onClick={() => void mutate(() => usersApi.unban(user.id))}>Unban and reactivate</Button>
+            )}
+          </div>
+        </div>
+        {can("users.ban") && (
+          <div className="rounded-lg border border-destructive/30 p-4">
+            <h3 className="font-medium">Ban client</h3>
+            <p className="mt-1 text-sm text-muted-foreground">Banning prevents this account from accessing the service.</p>
+            <Label className="mt-3 block">Ban reason</Label>
+            <Input
+              className="mt-2"
+              value={banReason}
+              onChange={(event) => setBanReason(event.target.value)}
+              placeholder="Reason for banning this account"
+            />
+            <Button
+              className="mt-3"
+              variant="destructive"
+              disabled={!banReason.trim()}
+              onClick={() => void mutate(() => usersApi.ban(user.id, banReason))}
+            >
+              <ShieldBan className="mr-2 size-4" /> Ban client
+            </Button>
+          </div>
+        )}
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function BookingRow({ booking }: { booking: { id: string; status: string; [key: string]: unknown } }) {
+  const service = typeof booking.service_name === "string" ? booking.service_name : "Service booking";
+  const date = typeof booking.scheduled_for === "string" ? new Date(booking.scheduled_for) : null;
+  const price = booking.quoted_price;
+  const currency = typeof booking.currency === "string" ? booking.currency : "";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+      <div className="min-w-0">
+        <p className="truncate font-medium">{service}</p>
+        <p className="text-xs text-muted-foreground">
+          {date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "Date unavailable"}
+          {typeof booking.package_name === "string" ? ` · ${booking.package_name}` : ""}
+        </p>
+        <p className="mt-1 font-mono text-[11px] text-muted-foreground">{booking.id.slice(0, 8).toUpperCase()}</p>
+      </div>
+      <div className="flex items-center gap-3">
+        {price !== undefined && price !== null && <span className="text-sm font-medium">{currency} {Number(price).toLocaleString()}</span>}
+        <Badge variant="secondary">{booking.status.replaceAll("_", " ")}</Badge>
+      </div>
     </div>
   );
 }
 
-function ClientAvatar({ user, placeholderUrl, large = false }: { user: ApiUser; placeholderUrl: string | null; large?: boolean }) {
+function ClientAvatar({ user, photoUrl, placeholderUrl, large = false }: { user: ApiUser; photoUrl?: string; placeholderUrl: string | null; large?: boolean }) {
   const initials = user.full_name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "C";
   return <Avatar className={large ? "size-20" : "size-10"}>
-    <AvatarImage src={user.profile_photo_url ?? placeholderUrl ?? undefined} alt={`${user.full_name} profile`} />
+    <AvatarImage src={photoUrl || placeholderUrl || undefined} alt={`${user.full_name} profile`} />
     <AvatarFallback>{initials}</AvatarFallback>
   </Avatar>;
 }

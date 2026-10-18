@@ -1,16 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { PageHeader } from "@/components/page-header";
+import { ServiceImage } from "@/components/service-image";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isUploadWithinLimit, MEDIA_UPLOAD_MAX_BYTES, servicesApi, type Service, type ServiceAddon, type ServicePackage } from "@/lib/api";
 import { Check, ChevronLeft, ChevronRight, PackageOpen, Puzzle, Sparkles } from "lucide-react";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/_dash/services")({ component: ServicesPage });
 
@@ -25,6 +29,8 @@ const packageColour = (pricingModel: string) => ({
 
 const emptyService = {
   name: "",
+  slug: "",
+  is_active: true,
   base_price: "",
   estimated_duration_minutes: "",
   description: "",
@@ -63,6 +69,7 @@ function ServicesPage() {
   const [creatingAddon, setCreatingAddon] = useState(false);
   const [creatingPackage, setCreatingPackage] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState(emptyService);
   const [addonForm, setAddonForm] = useState(emptyAddon);
@@ -112,35 +119,49 @@ function ServicesPage() {
     setSavingCreation(true);
     try {
       if (creating) {
-        if (!serviceImage) throw new Error("Choose an image for this service.");
         const payload = {
           name: form.name,
           base_price: Number(form.base_price),
           estimated_duration_minutes: Number(form.estimated_duration_minutes),
           description: form.description || undefined,
+          is_active: form.is_active,
         };
         const created = draftServiceId
           ? await servicesApi.update(draftServiceId, payload)
           : await servicesApi.create(payload);
         if (!draftServiceId) setDraftServiceId(created.id);
-        const withImage = await servicesApi.uploadImage(created.id, serviceImage);
+        const withImage = serviceImage
+          ? await servicesApi.uploadImage(created.id, serviceImage)
+          : created;
         setService(withImage);
         setDraftServiceId(null);
         setCreationStep(2);
       } else if (service) {
-        const next = await servicesApi.update(service.id, {
-          name: form.name,
-          description: form.description || null,
-          base_price: Number(form.base_price),
-          estimated_duration_minutes: Number(form.estimated_duration_minutes),
-        });
+        const next = await servicesApi.update(
+          service.id,
+          {
+            name: form.name,
+            description: form.description || null,
+            base_price: Number(form.base_price),
+            estimated_duration_minutes: Number(form.estimated_duration_minutes),
+            is_active: form.is_active,
+          },
+          { notifySuccess: false },
+        );
         const updated = serviceImage
-          ? await servicesApi.uploadImage(next.id, serviceImage)
+          ? await servicesApi.uploadImage(next.id, serviceImage, {
+              notifySuccess: false,
+            })
           : next;
         setService(updated);
         setServiceImage(null);
-        setEditing(false);
+        setError(null);
         await loadCatalog();
+        toast.success(
+          serviceImage
+            ? "Service and image saved successfully."
+            : "Service updated successfully.",
+        );
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to save service.");
@@ -206,22 +227,53 @@ function ServicesPage() {
     setForm({
       name: item.name,
       slug: item.slug,
+      is_active: item.is_active,
       base_price: String(item.base_price),
       estimated_duration_minutes: String(item.estimated_duration_minutes),
       description: item.description || "",
     });
+    setError(null);
     setEditing(true);
   };
 
-  const replaceServiceImage = async (image: File) => {
-    if (!service) return;
+  const viewService = (item: Service) => {
+    setService(item);
+    setEditing(false);
+    setServiceImage(null);
+    setError(null);
+  };
+
+  const cancelServiceEdit = () => {
+    if (service) {
+      setForm({
+        name: service.name,
+        slug: service.slug,
+        is_active: service.is_active,
+        base_price: String(service.base_price),
+        estimated_duration_minutes: String(service.estimated_duration_minutes),
+        description: service.description || "",
+      });
+    }
+    setServiceImage(null);
+    setError(null);
+    setEditing(false);
+  };
+
+  const deleteService = async (item: Service) => {
+    const confirmed = window.confirm(
+      `Delete ${item.name}? This will hide it from customers. The service and its booking history will be retained, and you can reactivate it later by editing its status.`,
+    );
+    if (!confirmed) return;
+
+    setDeletingServiceId(item.id);
+    setError(null);
     try {
-      const updated = await servicesApi.uploadImage(service.id, image);
-      setService(updated);
-      setServices((current) => current.map((item) => item.id === updated.id ? updated : item));
+      await servicesApi.deactivate(item.id);
+      await loadCatalog();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to replace service image.");
-      throw cause;
+      setError(cause instanceof Error ? cause.message : "Unable to delete service.");
+    } finally {
+      setDeletingServiceId(null);
     }
   };
 
@@ -303,21 +355,16 @@ function ServicesPage() {
               <TableBody>
                 {services.map((item, index) => <TableRow key={item.id}>
                   <TableCell className="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</TableCell>
-                  <TableCell><div className="flex items-center gap-3">{item.image_url ? <img src={item.image_url} alt={item.name} className="size-12 rounded-md object-cover" /> : <div className="size-12 rounded-md border bg-muted" aria-label="No service image" />}<div><p className="font-medium">{item.name}</p><p className="text-xs text-muted-foreground">{item.description || item.slug}</p></div></div></TableCell>
+                  <TableCell><div className="flex items-center gap-3"><ServiceImage src={item.image_url} alt={item.name} className="size-12 rounded-md object-cover" /><div><p className="font-medium">{item.name}</p><p className="text-xs text-muted-foreground">{item.description || item.slug}</p></div></div></TableCell>
                   <TableCell>KES {Number(item.base_price).toLocaleString()}</TableCell>
                   <TableCell>{item.estimated_duration_minutes} min</TableCell>
                   <TableCell>{item.packages.length}</TableCell>
                   <TableCell>{item.additional_services.length}</TableCell>
                   <TableCell><Badge variant={item.is_active ? "success" : "destructive"}>{item.is_active ? "Active" : "Inactive"}</Badge></TableCell>
                   <TableCell className="text-right"><div className="flex justify-end gap-2">
-                    <Button size="sm" className="bg-blue-950 text-white hover:bg-blue-900" onClick={() => { setService(item); setEditing(false); }}>View details</Button>
+                    <Button size="sm" variant="outline" onClick={() => viewService(item)}>View</Button>
                     <Button size="sm" className="bg-blue-600 text-white hover:bg-blue-700" onClick={() => editService(item)}>Edit</Button>
-                    <Button size="sm" variant="destructive" disabled={!item.is_active} onClick={async () => {
-                      if (window.confirm(`Deactivate ${item.name}?`)) {
-                        try { await servicesApi.deactivate(item.id); await load(); }
-                        catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to deactivate service."); }
-                      }
-                    }}>Deactivate</Button>
+                    <Button size="sm" variant="destructive" disabled={deletingServiceId !== null} onClick={() => void deleteService(item)}>{deletingServiceId === item.id ? "Deleting…" : "Delete"}</Button>
                   </div></TableCell>
                 </TableRow>)}
                 {!services.length && <TableRow><TableCell colSpan={8} className="h-24 text-center text-muted-foreground">{loadingCatalog ? "Loading services…" : error ? "Services could not be loaded. Use Refresh to try again." : "No services found."}</TableCell></TableRow>}
@@ -328,10 +375,10 @@ function ServicesPage() {
       <Dialog open={creating || Boolean(service)} onOpenChange={(open) => {
         if (!open) {
           if (creating) void closeCreation();
-          else { setService(null); setEditing(false); }
+          else { setService(null); setEditing(false); setServiceImage(null); setError(null); }
         }
       }}>
-        <DialogContent className={creating ? "max-h-[92vh] max-w-4xl overflow-y-auto p-0" : "max-h-[85vh] max-w-2xl overflow-y-auto"}>
+        <DialogContent className={creating ? "max-h-[92vh] max-w-4xl overflow-y-auto p-0" : "max-h-[85vh] max-w-4xl overflow-y-auto"}>
           {creating ? <div>
             <div className="border-b bg-muted/30 px-6 py-5 pr-12">
               <DialogHeader>
@@ -354,7 +401,7 @@ function ServicesPage() {
                   <Field label="Base price (KES)" hint="The starting price before package rules."><Input type="number" min="0" step="0.01" placeholder="0.00" value={form.base_price} onChange={(event) => setForm({ ...form, base_price: event.target.value })} required /></Field>
                   <Field label="Estimated duration" hint="Enter the average duration in minutes."><div className="relative"><Input className="pr-20" type="number" min="1" placeholder="120" value={form.estimated_duration_minutes} onChange={(event) => setForm({ ...form, estimated_duration_minutes: event.target.value })} required /><span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">minutes</span></div></Field>
                   <div className="sm:col-span-2"><Field label="Description" hint="Explain what the service covers. You can refine this later."><Textarea rows={4} placeholder="Describe the service and who it is for…" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field></div>
-                  <div className="sm:col-span-2"><Field label="Service image *" hint="Choose a JPEG, PNG, or WebP image up to 10 MB. It uploads when you continue."><Input type="file" accept="image/jpeg,image/png,image/webp" required={!serviceImage} onChange={(event) => { const file = event.target.files?.[0] ?? null; if (file && !isUploadWithinLimit(file, MEDIA_UPLOAD_MAX_BYTES, "Service image")) { event.currentTarget.value = ""; setServiceImage(null); return; } setServiceImage(file); }} />{serviceImage && <><p className="mt-2 text-xs text-muted-foreground">Selected: {serviceImage.name}</p><ServiceImagePreview file={serviceImage} /></>}</Field></div>
+                  <div className="sm:col-span-2"><Field label="Service image (optional)" hint="Choose a JPEG, PNG, or WebP image up to 10 MB. The default image is used when you skip this."><Input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (file && !isUploadWithinLimit(file, MEDIA_UPLOAD_MAX_BYTES, "Service image")) { event.currentTarget.value = ""; setServiceImage(null); return; } setServiceImage(file); }} />{serviceImage && <><p className="mt-2 text-xs text-muted-foreground">Selected: {serviceImage.name}</p><ServiceImagePreview file={serviceImage} /></>}</Field></div>
                 </div>
                 <WizardFooter onCancel={() => void closeCreation()} cancelLabel="Cancel" nextLabel="Continue to packages" busy={savingCreation} />
               </form>}
@@ -410,17 +457,49 @@ function ServicesPage() {
                 <WizardFooter onBack={() => setCreationStep(2)} onCancel={() => void closeCreation()} nextLabel={service.additional_services.length ? "Finish setup" : "Skip and finish"} onNext={() => void closeCreation()} />
               </div>}
             </div>
-          </div> : <>
-            <DialogHeader><DialogTitle>{editing ? "Edit service" : "Service details"}</DialogTitle></DialogHeader>
-            {editing ? <form className="grid gap-4 sm:grid-cols-2" onSubmit={saveService}>
-              <Field label="Service name"><Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></Field>
-              <Field label="Base price"><Input type="number" min="0" value={form.base_price} onChange={(event) => setForm({ ...form, base_price: event.target.value })} required /></Field>
-              <Field label="Duration (minutes)"><Input type="number" min="1" value={form.estimated_duration_minutes} onChange={(event) => setForm({ ...form, estimated_duration_minutes: event.target.value })} required /></Field>
-              <div className="sm:col-span-2"><Field label="Description"><Input value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field></div>
-              <div className="sm:col-span-2"><Field label="Replace service image (optional)" hint="JPEG, PNG, or WebP; up to 10 MB."><Input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (file && !isUploadWithinLimit(file, MEDIA_UPLOAD_MAX_BYTES, "Service image")) { event.currentTarget.value = ""; setServiceImage(null); return; } setServiceImage(file); }} />{serviceImage && <><p className="mt-2 text-xs text-muted-foreground">Selected: {serviceImage.name}</p><ServiceImagePreview file={serviceImage} /></>}</Field></div>
-              <div className="sm:col-span-2 flex gap-2"><Button>Save changes</Button><Button type="button" variant="outline" onClick={() => setEditing(false)}>Cancel</Button></div>
-            </form> : service && <ServiceDetails key={service.id} service={service} onReplaceImage={replaceServiceImage} onCreateAddon={() => { setAddon(null); setAddonForm(emptyAddon); setCreatingAddon(true); }} onEditAddon={(item) => { setAddon(item); setAddonForm({ name: item.name, description: item.description || "", rate: String(item.rate), currency: item.currency, applies_per_session: item.applies_per_session, maximum_quantity: item.maximum_quantity ? String(item.maximum_quantity) : "" }); }} onCreatePackage={() => { setPackageItem(null); setPackageForm(emptyPackage); setCreatingPackage(true); }} onEditPackage={(item) => { setPackageItem(item); setPackageForm({ name: item.name, description: item.description || "", price: String(item.price), currency: item.currency, pricing_model: item.pricing_model, billing_cycle: item.billing_cycle, visits_per_cycle: item.visits_per_cycle ? String(item.visits_per_cycle) : "", commitment_cycles: item.commitment_cycles ? String(item.commitment_cycles) : "", included_items: item.included_items?.join(", ") || "" }); }} />}
-          </>}
+          </div> : service && <div className="space-y-5">
+            <DialogHeader>
+              <div className="flex flex-wrap items-start justify-between gap-4 pr-8">
+                <div>
+                  <DialogTitle>{editing ? "Edit service" : service.name}</DialogTitle>
+                  <p className="mt-1 text-sm text-muted-foreground">{editing ? "Update service details, packages, or add-ons." : "View service details and its catalogue options."}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={service.is_active ? "success" : "destructive"}>{service.is_active ? "Active" : "Inactive"}</Badge>
+                  {!editing && <Button type="button" onClick={() => editService(service)}>Edit</Button>}
+                </div>
+              </div>
+            </DialogHeader>
+
+            {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p>}
+
+            <Tabs key={`${service.id}-${editing ? "edit" : "view"}`} defaultValue="details" className="w-full">
+              <TabsList className="grid h-auto w-full grid-cols-3">
+                <TabsTrigger value="details">Service details</TabsTrigger>
+                <TabsTrigger value="packages">Packages</TabsTrigger>
+                <TabsTrigger value="addons">Add-ons</TabsTrigger>
+              </TabsList>
+              <TabsContent value="details" className="space-y-4 pt-3">
+                {editing ? <form className="space-y-5" onSubmit={saveService}>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Service name"><Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></Field>
+                    <Field label="Slug"><Input value={form.slug} readOnly disabled /></Field>
+                    <Field label="Base price (KES)"><Input type="number" min="0" step="0.01" value={form.base_price} onChange={(event) => setForm({ ...form, base_price: event.target.value })} required /></Field>
+                    <Field label="Duration (minutes)"><Input type="number" min="1" value={form.estimated_duration_minutes} onChange={(event) => setForm({ ...form, estimated_duration_minutes: event.target.value })} required /></Field>
+                    <div className="sm:col-span-2"><Field label="Description"><Textarea rows={4} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field></div>
+                    <div className="sm:col-span-2 flex items-center justify-between rounded-lg border p-4">
+                      <div><Label htmlFor="service-active">Service status</Label><p className="mt-1 text-xs text-muted-foreground">Inactive services are hidden from customers.</p></div>
+                      <div className="flex items-center gap-3"><span className="text-sm font-medium">{form.is_active ? "Active" : "Inactive"}</span><Switch id="service-active" checked={form.is_active} onCheckedChange={(checked) => setForm({ ...form, is_active: checked })} /></div>
+                    </div>
+                    <div className="sm:col-span-2"><Field label="Replace service image (optional)" hint="JPEG, PNG, or WebP; up to 10 MB."><Input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (file && !isUploadWithinLimit(file, MEDIA_UPLOAD_MAX_BYTES, "Service image")) { event.currentTarget.value = ""; setServiceImage(null); return; } setServiceImage(file); }} />{serviceImage && <><p className="mt-2 text-xs text-muted-foreground">Selected: {serviceImage.name}</p><ServiceImagePreview file={serviceImage} /></>}</Field></div>
+                  </div>
+                  <div className="flex flex-wrap justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" onClick={cancelServiceEdit}>Cancel</Button><Button type="submit" disabled={savingCreation}>{savingCreation ? "Saving…" : "Save service details"}</Button></div>
+                </form> : <ServiceDetails service={service} />}
+              </TabsContent>
+              <TabsContent value="packages" className="pt-3"><PackagesTab service={service} editing={editing} onCreate={() => { setPackageItem(null); setPackageForm(emptyPackage); setCreatingPackage(true); }} onEdit={(item) => { setPackageItem(item); setPackageForm({ name: item.name, description: item.description || "", price: String(item.price), currency: item.currency, pricing_model: item.pricing_model, billing_cycle: item.billing_cycle, visits_per_cycle: item.visits_per_cycle ? String(item.visits_per_cycle) : "", commitment_cycles: item.commitment_cycles ? String(item.commitment_cycles) : "", included_items: item.included_items?.join(", ") || "" }); }} /></TabsContent>
+              <TabsContent value="addons" className="pt-3"><AddonsTab service={service} editing={editing} onCreate={() => { setAddon(null); setAddonForm(emptyAddon); setCreatingAddon(true); }} onEdit={(item) => { setAddon(item); setAddonForm({ name: item.name, description: item.description || "", rate: String(item.rate), currency: item.currency, applies_per_session: item.applies_per_session, maximum_quantity: item.maximum_quantity ? String(item.maximum_quantity) : "" }); }} /></TabsContent>
+            </Tabs>
+          </div>}
         </DialogContent>
       </Dialog>
 
@@ -497,32 +576,42 @@ function WizardFooter({ onBack, onCancel, onNext, nextLabel, nextDisabled = fals
   </div>;
 }
 
-function ServiceDetails({ service, onReplaceImage, onCreateAddon, onEditAddon, onCreatePackage, onEditPackage }: { service: Service; onReplaceImage: (image: File) => Promise<void>; onCreateAddon: () => void; onEditAddon: (item: ServiceAddon) => void; onCreatePackage: () => void; onEditPackage: (item: ServicePackage) => void }) {
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
-  const [imageError, setImageError] = useState<string | null>(null);
-  const submitImage = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!imageFile) return;
-    setUploadingImage(true);
-    setImageError(null);
-    try {
-      await onReplaceImage(imageFile);
-      setImageFile(null);
-    } catch (cause) {
-      setImageError(cause instanceof Error ? cause.message : "Unable to replace service image.");
-    } finally {
-      setUploadingImage(false);
-    }
-  };
-  return <div className="space-y-4">
-    <section className="space-y-3 rounded-lg border p-3"><div className="flex items-center justify-between"><h3 className="font-medium">Service image</h3><span className="text-xs text-muted-foreground">{service.image_url ? "Uploaded" : "No image yet"}</span></div>{service.image_url ? <img src={service.image_url} alt={service.name} className="max-h-64 w-full rounded-lg object-cover" /> : <div className="grid h-36 place-items-center rounded-lg bg-muted text-sm text-muted-foreground">No service image uploaded</div>}<form className="flex flex-wrap items-center gap-2" onSubmit={submitImage}><Input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (file && !isUploadWithinLimit(file, MEDIA_UPLOAD_MAX_BYTES, "Service image")) { event.currentTarget.value = ""; setImageFile(null); return; } setImageFile(file); }} /><Button type="submit" size="sm" disabled={!imageFile || uploadingImage}>{uploadingImage ? "Uploading…" : service.image_url ? "Replace image" : "Upload image"}</Button></form>{imageError && <p role="alert" className="text-sm text-destructive">{imageError}</p>}</section>
-    <div className="grid grid-cols-2 gap-3 text-sm">
-      {[["Name", service.name], ["Slug", service.slug], ["Base price", `KES ${Number(service.base_price).toLocaleString()}`], ["Duration", `${service.estimated_duration_minutes} minutes`]].map(([label, value]) => <div key={String(label)}><p className="text-xs text-muted-foreground">{label}</p><p className="font-medium">{value}</p></div>)}
+function ServiceDetails({ service }: { service: Service }) {
+  return <div className="space-y-5">
+    <ServiceImage src={service.image_url} alt={service.name} className="max-h-64 min-h-40 w-full rounded-lg object-cover" />
+    <div className="grid gap-4 sm:grid-cols-2">
+      {[['Name', service.name], ['Slug', service.slug], ['Base price', `KES ${Number(service.base_price).toLocaleString()}`], ['Duration', `${service.estimated_duration_minutes} minutes`]].map(([label, value]) => <div key={String(label)} className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-medium">{value}</p></div>)}
     </div>
-    <p className="text-sm">{service.description || "No description"}</p>
-    <div><div className="mb-2 flex items-center justify-between"><h3 className="font-medium">Packages</h3><Button size="sm" onClick={onCreatePackage}>Create package</Button></div><div className="grid gap-3 sm:grid-cols-2">{service.packages.map((item) => <div key={item.id} className={`rounded-lg border p-3 text-sm ${packageColour(item.pricing_model)}`}><div className="flex items-start justify-between gap-2"><div><p className="font-semibold">{item.name}</p><p className="mt-1 text-lg font-bold">{item.currency} {Number(item.price).toLocaleString()}</p></div><Badge variant={item.is_active ? "success" : "secondary"}>{item.is_active ? "Active" : "Inactive"}</Badge></div><div className="mt-3 flex items-center justify-between gap-2"><span className="text-xs text-muted-foreground">{readable(item.pricing_model)} · {readable(item.billing_cycle)}</span><Button size="sm" variant="outline" onClick={() => onEditPackage(item)}>Edit</Button></div></div>)}{!service.packages.length && <p className="text-sm text-muted-foreground">No packages configured.</p>}</div></div>
-    <div><div className="mb-2 flex items-center justify-between"><h3 className="font-medium">Add-ons</h3><Button size="sm" onClick={onCreateAddon}>Create add-on</Button></div><div className="space-y-2">{service.additional_services.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 rounded border p-3 text-sm"><div><p className="font-medium">{item.name} <span className="font-normal text-muted-foreground">· {item.currency} {Number(item.rate).toLocaleString()} {item.applies_per_session ? "per session" : "once"}</span></p>{item.description && <p className="text-xs text-muted-foreground">{item.description}</p>}</div><Button size="sm" variant="outline" onClick={() => onEditAddon(item)}>Edit</Button></div>)}{!service.additional_services.length && <p className="text-sm text-muted-foreground">No add-ons configured.</p>}</div></div>
+    <div className="rounded-lg border p-4"><p className="text-xs text-muted-foreground">Description</p><p className="mt-1 whitespace-pre-wrap text-sm">{service.description || "No description"}</p></div>
+  </div>;
+}
+
+function PackagesTab({ service, editing, onCreate, onEdit }: { service: Service; editing: boolean; onCreate: () => void; onEdit: (item: ServicePackage) => void }) {
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold">Packages</h3><p className="text-sm text-muted-foreground">Prices and purchase options for {service.name}.</p></div>{editing && <Button type="button" onClick={onCreate}>Create package</Button>}</div>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {service.packages.map((item) => <article key={item.id} className={`rounded-lg border p-4 ${packageColour(item.pricing_model)}`}>
+        <div className="flex items-start justify-between gap-3"><div><h4 className="font-semibold">{item.name}</h4><p className="mt-1 text-lg font-bold">{item.currency} {Number(item.price).toLocaleString()}</p></div><Badge variant={item.is_active ? "success" : "secondary"}>{item.is_active ? "Active" : "Inactive"}</Badge></div>
+        <p className="mt-2 text-xs text-muted-foreground">{readable(item.pricing_model)} · {readable(item.billing_cycle)}</p>
+        {item.description && <p className="mt-2 text-sm">{item.description}</p>}
+        {!!item.included_items?.length && <p className="mt-2 text-xs text-muted-foreground">Includes: {item.included_items.join(", ")}</p>}
+        {editing && <Button type="button" className="mt-4" size="sm" variant="outline" onClick={() => onEdit(item)}>Edit package</Button>}
+      </article>)}
+      {!service.packages.length && <div className="col-span-full rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">No packages configured yet.</div>}
+    </div>
+  </div>;
+}
+
+function AddonsTab({ service, editing, onCreate, onEdit }: { service: Service; editing: boolean; onCreate: () => void; onEdit: (item: ServiceAddon) => void }) {
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold">Add-ons</h3><p className="text-sm text-muted-foreground">Optional extras customers can add to {service.name}.</p></div>{editing && <Button type="button" onClick={onCreate}>Create add-on</Button>}</div>
+    <div className="space-y-3">
+      {service.additional_services.map((item) => <article key={item.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border p-4">
+        <div><div className="flex flex-wrap items-center gap-2"><h4 className="font-semibold">{item.name}</h4><Badge variant={item.is_active ? "success" : "secondary"}>{item.is_active ? "Active" : "Inactive"}</Badge><Badge variant="outline">{item.applies_per_session ? "Per session" : "Once"}</Badge></div><p className="mt-1 font-medium">{item.currency} {Number(item.rate).toLocaleString()}</p>{item.description && <p className="mt-1 text-sm text-muted-foreground">{item.description}</p>}{item.maximum_quantity && <p className="mt-1 text-xs text-muted-foreground">Maximum quantity: {item.maximum_quantity}</p>}</div>
+        {editing && <Button type="button" size="sm" variant="outline" onClick={() => onEdit(item)}>Edit add-on</Button>}
+      </article>)}
+      {!service.additional_services.length && <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">No add-ons configured yet.</div>}
+    </div>
   </div>;
 }
 
