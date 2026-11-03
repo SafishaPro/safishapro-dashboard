@@ -143,9 +143,11 @@ function CleanersPage() {
     notes: "",
   });
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [placeholderUrl, setPlaceholderUrl] = useState<string | null>(null);
 
   const load = async () => {
+    setLoading(true);
     try {
       setError(null);
       const data = await cleanersApi.list({
@@ -159,6 +161,8 @@ function CleanersPage() {
       setPage(1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load cleaners.");
+    } finally {
+      setLoading(false);
     }
   };
   const loadSkills = async () => {
@@ -495,7 +499,7 @@ function CleanersPage() {
             {!cleaners.length && (
               <TableRow>
                 <TableCell colSpan={7} className="h-24 text-center text-sm text-muted-foreground">
-                  No cleaner profiles found.
+                  {loading ? "Loading cleaner profiles…" : error ? "Unable to load cleaner profiles." : "No cleaner profiles found."}
                 </TableCell>
               </TableRow>
             )}

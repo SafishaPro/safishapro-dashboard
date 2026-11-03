@@ -88,6 +88,7 @@ function BookingsPage() {
   const [mapOpen, setMapOpen] = useState(false);
   const [transitions, setTransitions] = useState<Array<{ status: string; action_label: string }>>([]);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [focused, setFocused] = useState<{ mode: "active" | "upcoming" | "none"; booking: Booking | null; message: string } | null>(null);
@@ -96,6 +97,7 @@ function BookingsPage() {
       setError("Start date cannot be after end date.");
       return;
     }
+    setLoading(true);
     try {
       setError(null);
       const result = await bookingsApi.list({
@@ -112,6 +114,8 @@ function BookingsPage() {
       setPage(nextPage);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load bookings.");
+    } finally {
+      setLoading(false);
     }
   };
   useEffect(() => { void load(1); }, [pageSize]);
@@ -232,7 +236,7 @@ function BookingsPage() {
             {!bookings.length && (
               <TableRow>
                 <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
-                  No bookings found.
+                  {loading ? "Loading bookings…" : error ? "Unable to load bookings." : "No bookings found."}
                 </TableCell>
               </TableRow>
             )}

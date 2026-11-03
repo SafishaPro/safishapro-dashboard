@@ -39,8 +39,10 @@ function StaffPage() {
   const [editRoleId, setEditRoleId] = useState("");
   const [passwordForm, setPasswordForm] = useState({ newPassword: "", confirmPassword: "" });
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = async () => {
+    setLoading(true);
     try {
       const [users, allRoles] = await Promise.all([usersApi.list("staff"), rolesApi.list()]);
       setStaff(users);
@@ -50,7 +52,9 @@ function StaffPage() {
       }));
       setStaffPhotoUrls(Object.fromEntries(photoEntries));
       setRoles(allRoles.filter((role) => role.is_active && !["customer", "cleaner"].includes(role.slug)));
+      setError(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load staff."); }
+    finally { setLoading(false); }
   };
   useEffect(() => { void load(); }, []);
 
@@ -82,7 +86,7 @@ function StaffPage() {
   return <div className="space-y-6">
     <PageHeader title="Staff" description="Manage internal staff accounts, roles, contact details and activity." actions={can("users.create") ? <Button onClick={() => setCreateOpen(true)}>Create staff</Button> : undefined} />
     {error && <p className="text-sm text-destructive">{error}</p>}
-    <Card className="p-4"><Table><TableHeader><TableRow><TableHead className="w-14">#</TableHead><TableHead>Image</TableHead><TableHead>Name</TableHead><TableHead>Phone</TableHead><TableHead>Email</TableHead><TableHead>Status</TableHead><TableHead>Role</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{staff.map((user, index) => { const initials = user.full_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase(); return <TableRow key={user.id}><TableCell className="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</TableCell><TableCell><Avatar className="size-10"><AvatarImage src={staffPhotoUrls[user.id] || undefined} alt={`${user.full_name} profile`} /><AvatarFallback className="bg-blue-100 text-xs font-semibold text-blue-950">{initials}</AvatarFallback></Avatar></TableCell><TableCell className="font-medium">{user.full_name}</TableCell><TableCell>{user.phone ?? "—"}</TableCell><TableCell>{user.email ?? "—"}</TableCell><TableCell><Badge variant={user.is_active ? "success" : "destructive"}>{user.is_active ? "Active" : "Inactive"}</Badge></TableCell><TableCell><Badge variant="secondary">{user.role.name}</Badge></TableCell><TableCell className="text-right"><Button size="sm" className="bg-blue-950 text-white hover:bg-blue-900" onClick={() => void view(user)}>View details</Button></TableCell></TableRow>; })}{!staff.length && <TableRow><TableCell colSpan={8} className="h-24 text-center text-sm text-muted-foreground">No staff members found.</TableCell></TableRow>}</TableBody></Table></Card>
+    <Card className="p-4"><Table><TableHeader><TableRow><TableHead className="w-14">#</TableHead><TableHead>Image</TableHead><TableHead>Name</TableHead><TableHead>Phone</TableHead><TableHead>Email</TableHead><TableHead>Status</TableHead><TableHead>Role</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{staff.map((user, index) => { const initials = user.full_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase(); return <TableRow key={user.id}><TableCell className="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</TableCell><TableCell><Avatar className="size-10"><AvatarImage src={staffPhotoUrls[user.id] || undefined} alt={`${user.full_name} profile`} /><AvatarFallback className="bg-blue-100 text-xs font-semibold text-blue-950">{initials}</AvatarFallback></Avatar></TableCell><TableCell className="font-medium">{user.full_name}</TableCell><TableCell>{user.phone ?? "—"}</TableCell><TableCell>{user.email ?? "—"}</TableCell><TableCell><Badge variant={user.is_active ? "success" : "destructive"}>{user.is_active ? "Active" : "Inactive"}</Badge></TableCell><TableCell><Badge variant="secondary">{user.role.name}</Badge></TableCell><TableCell className="text-right"><Button size="sm" className="bg-blue-950 text-white hover:bg-blue-900" onClick={() => void view(user)}>View details</Button></TableCell></TableRow>; })}{!staff.length && <TableRow><TableCell colSpan={8} className="h-24 text-center text-sm text-muted-foreground">{loading ? "Loading staff…" : error ? "Unable to load staff." : "No staff members found."}</TableCell></TableRow>}</TableBody></Table></Card>
 
     <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent><DialogHeader><DialogTitle>Create staff account</DialogTitle></DialogHeader><form className="grid gap-4" onSubmit={create}><Field label="Full name"><Input value={form.full_name} onChange={(event) => setForm({ ...form, full_name: event.target.value })} required /></Field><Field label="Email"><Input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required /></Field><Field label="Phone (optional)"><Input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></Field><Field label="Password"><Input type="password" minLength={10} maxLength={128} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required /></Field><p className="-mt-2 text-xs text-muted-foreground">Use 10–128 characters with at least one letter and one number.</p><Field label="Role"><Select value={form.role_id} onValueChange={(role_id) => setForm({ ...form, role_id })}><SelectTrigger><SelectValue placeholder="Choose a role" /></SelectTrigger><SelectContent>{roles.map((role) => <SelectItem key={role.id} value={role.id}>{role.name}</SelectItem>)}</SelectContent></Select></Field><Button disabled={!form.role_id}>Create staff</Button></form></DialogContent></Dialog>
 

@@ -31,17 +31,21 @@ function ClientsPage() {
   const [activity, setActivity] = useState<UserActivity | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [banReason, setBanReason] = useState("");
   const [placeholderUrl, setPlaceholderUrl] = useState<string | null>(null);
   const [clientPhotoUrls, setClientPhotoUrls] = useState<Record<string, string>>({});
 
   const load = async () => {
+    setLoading(true);
     try {
       setError(null);
       setUsers(await usersApi.list("client"));
       setClientPhotoUrls({});
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load clients.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -220,7 +224,7 @@ function ClientsPage() {
             {!visibleUsers.length && (
               <TableRow>
                 <TableCell colSpan={8} className="h-24 text-center text-sm text-muted-foreground">
-                  No clients match your search.
+                  {loading ? "Loading clients…" : error ? "Unable to load clients." : "No clients match your search."}
                 </TableCell>
               </TableRow>
             )}
