@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { authApi } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -33,7 +33,7 @@ function Brand({ light = false }: { light?: boolean }) {
 }
 
 function LoginPage() {
-  const { login } = useAuth();
+  const { login, user, isRestoring } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -42,6 +42,12 @@ function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showReset, setShowReset] = useState(false);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isRestoring && user && !showReset) {
+      void navigate({ to: "/dashboard", replace: true });
+    }
+  }, [isRestoring, user, showReset, navigate]);
 
   return (
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#eef2f8] px-4 py-10 sm:px-6">
