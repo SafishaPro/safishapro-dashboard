@@ -8,8 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { paymentsApi, type Payment } from "@/lib/api";
+import { getStoredSession, paymentsApi, type Payment } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/_dash/payments")({ component: PaymentsPage });
 const paymentVariant = (status: string) => status === "successful" ? "success" : ["failed", "timed_out", "reversed", "refunded"].includes(status) ? "destructive" : "secondary";
@@ -31,6 +32,8 @@ function PaymentsPage() {
   const [dateTo, setDateTo] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [socketCheck, setSocketCheck] = useState<"idle" | "checking" | "success" | "failed">("idle");
+  const [socketMessage, setSocketMessage] = useState<string | null>(null);
   const requestSequence = useRef(0);
 
   const load = async () => {
@@ -77,6 +80,56 @@ function PaymentsPage() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
+  const checkSocket = async () => {
+    const accessToken = getStoredSession()?.access_token;
+    if (!accessToken) {
+      setSocketCheck("failed");
+      setSocketMessage("Sign in again to test the authenticated socket.");
+      return;
+    }
+
+    setSocketCheck("checking");
+    setSocketMessage(null);
+    const origin = import.meta.env.VITE_API_ORIGIN || "https://api.clean-match.co.ke";
+    const url = new URL("/api/v1/bookings/websocket/test", origin);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("token", accessToken);
+
+    try {
+      const socket = new WebSocket(url);
+      await new Promise<void>((resolve, reject) => {
+        let completed = false;
+        const finish = (error?: Error) => {
+          if (completed) return;
+          completed = true;
+          window.clearTimeout(timeout);
+          socket.close();
+          error ? reject(error) : resolve();
+        };
+        const timeout = window.setTimeout(() => finish(new Error("Socket test timed out.")), 10000);
+        socket.onmessage = (message) => {
+          try {
+            const event = JSON.parse(String(message.data)) as { event?: string };
+            if (event.event === "websocket.connected") socket.send("ping");
+            if (event.event === "websocket.pong") finish();
+          } catch {
+            finish(new Error("The server returned an unreadable socket response."));
+          }
+        };
+        socket.onerror = () => finish(new Error("Could not connect to the deployed WebSocket endpoint."));
+        socket.onclose = (event) => {
+          if (!completed) finish(new Error(`Socket closed before pong (code ${event.code}).`));
+        };
+      });
+      setSocketCheck("success");
+      setSocketMessage(null);
+      toast.success("WebSocket connected and replied to ping. No payment was created.");
+    } catch (cause) {
+      setSocketCheck("failed");
+      setSocketMessage(cause instanceof Error ? cause.message : "WebSocket check failed.");
+    }
+  };
+
   const summary = useMemo(() => {
     const totalFor = (matches: (payment: Payment) => boolean) => {
       const rows = payments.filter(matches);
@@ -109,8 +162,9 @@ function PaymentsPage() {
   };
 
   return <div className="space-y-6">
-    <PageHeader title="Customer payments" description="Review payment attempts, M-Pesa receipts, and collected amounts." actions={<Button variant="outline" onClick={() => void load()} disabled={loading} className="gap-2"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh</Button>} />
+    <PageHeader title="Customer payments" description="Review payment attempts, M-Pesa receipts, and collected amounts." actions={<div className="flex gap-2"><Button variant="outline" onClick={() => void checkSocket()} disabled={socketCheck === "checking"}>{socketCheck === "checking" ? "Testing socket…" : "Test live socket"}</Button><Button variant="outline" onClick={() => void load()} disabled={loading} className="gap-2"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh</Button></div>} />
 
+    {socketMessage && <p role="status" className={`text-sm ${socketCheck === "failed" ? "text-destructive" : socketCheck === "success" ? "text-emerald-700" : "text-muted-foreground"}`}>{socketMessage}</p>}
     {error && <div role="alert" className="flex items-start gap-3 rounded-xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0" /><p>{error}</p></div>}
 
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

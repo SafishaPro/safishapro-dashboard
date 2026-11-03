@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { bookingsApi, paymentsApi, type Booking, type Payment } from "@/lib/api";
+import { bookingsApi, getStoredSession, paymentsApi, type Booking, type Payment } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,6 +43,32 @@ export function BookingPaymentPanel({ booking, can, onBookingChanged }: Props) {
 
   const latest = payments[0];
   const open = payments.find(isOpen);
+
+  useEffect(() => {
+    if (!open?.id || !canRead) return;
+    const accessToken = getStoredSession()?.access_token;
+    if (!accessToken) return;
+
+    const apiOrigin = import.meta.env.VITE_API_ORIGIN || "https://api.clean-match.co.ke";
+    const socketUrl = new URL(`/api/v1/payments/${open.id}/live`, apiOrigin);
+    socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+    socketUrl.searchParams.set("token", accessToken);
+    const socket = new WebSocket(socketUrl);
+
+    socket.onmessage = (message) => {
+      try {
+        const event = JSON.parse(String(message.data)) as { payment_id?: string; booking_id?: string };
+        if (event.payment_id !== open.id || event.booking_id !== booking.id) return;
+        void Promise.all([readPayments(), bookingsApi.get(booking.id)])
+          .then(([, refreshedBooking]) => onBookingChanged(refreshedBooking))
+          .catch((cause) => setError(messageOf(cause)));
+      } catch {
+        setError("Received an unreadable payment status update. Reload payment history.");
+      }
+    };
+    socket.onerror = () => setError("Live payment updates are unavailable. Use Reload history to check the latest status.");
+    return () => socket.close();
+  }, [open?.id, booking.id, canRead]);
   const payable = ["pending", "awaiting_payment", "payment_failed"].includes(booking.status);
   const eligible = (rows: Payment[]) => {
     return payable && rows.every((p) =>
