@@ -4,17 +4,19 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Loader2 } from "lucide-react";
 
-type Props = { booking: Booking; can: (...permissions: string[]) => boolean; onBookingChanged: (booking: Booking) => void };
+type Props = { booking: Booking; can: (...permissions: string[]) => boolean; initialPhone?: string; autoStart?: boolean; onBookingChanged: (booking: Booking) => void };
 const isOpen = (p: Payment) => ["initiated", "pending"].includes(p.status);
 const normalizePhone = (value: string) => value.replace(/[\s+-]/g, "").replace(/^0/, "254");
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Unable to complete the request.";
 
-export function BookingPaymentPanel({ booking, can, onBookingChanged }: Props) {
+export function BookingPaymentPanel({ booking, can, initialPhone = "", autoStart = false, onBookingChanged }: Props) {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  const autoStarted = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -49,7 +51,7 @@ export function BookingPaymentPanel({ booking, can, onBookingChanged }: Props) {
     const accessToken = getStoredSession()?.access_token;
     if (!accessToken) return;
 
-    const apiOrigin = import.meta.env.VITE_API_ORIGIN || "https://api.clean-match.co.ke";
+    const apiOrigin = import.meta.env.VITE_API_ORIGIN || window.location.origin;
     const socketUrl = new URL(`/api/v1/payments/${open.id}/live`, apiOrigin);
     socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
     socketUrl.searchParams.set("token", accessToken);
@@ -70,6 +72,12 @@ export function BookingPaymentPanel({ booking, can, onBookingChanged }: Props) {
     return () => socket.close();
   }, [open?.id, booking.id, canRead]);
   const payable = ["pending", "awaiting_payment", "payment_failed"].includes(booking.status);
+  useEffect(() => {
+    if (!autoStart || !loaded || payments.length || !payable || autoStarted.current) return;
+    autoStarted.current = true;
+    setPhone(initialPhone);
+    setRetrying(true);
+  }, [autoStart, initialPhone, loaded, payments.length, payable]);
   const eligible = (rows: Payment[]) => {
     return payable && rows.every((p) =>
       ["failed", "timed_out"].includes(p.status) && !p.reconciliation_required);
@@ -129,6 +137,7 @@ export function BookingPaymentPanel({ booking, can, onBookingChanged }: Props) {
     <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-medium">Payment</h3><p className="text-xs text-muted-foreground">Verified payments release the booking for assignment.</p></div><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reload()}>Reload history</Button></div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
+    {["awaiting_assignment", "assigned"].includes(booking.status) && <div role="status" className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900"><span className="font-semibold">Payment received.</span> Assign a cleaner now, or close this panel and assign one later.</div>}
     {!loaded && !error && <p className="text-sm text-muted-foreground">Loading payment history…</p>}
     {loaded && !payments.length && <p className="text-sm text-muted-foreground">No payment attempt has been created yet.</p>}
     {payments.map((p) => <div key={p.id} className="space-y-1 rounded-md bg-muted/60 p-3 text-sm">
@@ -138,9 +147,10 @@ export function BookingPaymentPanel({ booking, can, onBookingChanged }: Props) {
       {(p.failure_reason || p.result_description) && <p>{p.failure_reason || p.result_description}</p>}
       {p.reconciliation_required && <p className="font-medium">Needs review — verify this attempt before requesting another payment.</p>}
     </div>)}
+    {open && <p role="status" className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><Loader2 className="size-4 animate-spin" />{open.provider === "mpesa" ? "Waiting for the customer to approve the M-Pesa prompt." : "Waiting for payment confirmation."} This panel will update when payment is confirmed.</p>}
     {!retrying && (payable || ((open ?? latest)?.provider === "mpesa" && (open ?? latest)?.payment_channel !== "c2b")) && <div className="flex flex-wrap items-center gap-2">
       {(open ?? latest)?.provider === "mpesa" && (open ?? latest)?.payment_channel !== "c2b" && <Button type="button" variant="outline" disabled={busy} onClick={() => void checkStatus()}>{busy ? "Please wait…" : "Check M-Pesa status"}</Button>}
-      {payable && <Button type="button" disabled={busy || !canRetry} onClick={() => { setPhone(latest?.phone_number || ""); setRetrying(true); }}>{payments.length ? "Re-initiate STK push" : "Initiate STK push"}</Button>}
+      {payable && <Button type="button" disabled={busy || !canRetry} onClick={() => { setPhone(latest?.phone_number || initialPhone); setRetrying(true); }}>{payments.length ? "Re-initiate STK push" : "Initiate STK push"}</Button>}
     </div>}
     {blockedReason && payable && !retrying && <p className="text-sm text-muted-foreground">{blockedReason}</p>}
     {open?.provider === "mpesa" && <p className="text-xs text-muted-foreground">This attempt is still open. Check status before sending another prompt. Provider checks are limited to once per minute.</p>}

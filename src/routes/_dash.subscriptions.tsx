@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { bookingsApi, paymentsApi, servicesApi, usersApi, type ApiUser, type Service, type Subscription, type SubscriptionDetails, type SubscriptionPage, type Payment, type PropertyType, type Booking } from "@/lib/api";
+import { bookingsApi, cleanersApi, financeSettingsApi, paymentsApi, servicesApi, usersApi, type ApiUser, type Cleaner, type Service, type Subscription, type SubscriptionDetails, type SubscriptionPage, type Payment, type PropertyType, type Booking } from "@/lib/api";
 import { CalendarDays, CheckCircle2, CreditCard, Layers3, Loader2, PauseCircle, Search, Smartphone } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 
@@ -42,6 +42,10 @@ function SubscriptionsPage() {
   const [visits, setVisits] = useState<Booking[]>([]);
   const [visitsLoading, setVisitsLoading] = useState(false);
   const [visitsError, setVisitsError] = useState<string | null>(null);
+  const [assignmentCleaners, setAssignmentCleaners] = useState<Cleaner[]>([]);
+  const [subscriptionCleanerId, setSubscriptionCleanerId] = useState("");
+  const [assignmentBusy, setAssignmentBusy] = useState(false);
+  const [commissionRate, setCommissionRate] = useState<number | null>(null);
   const [details, setDetails] = useState<Subscription | null>(null);
   const [subscriptionTab, setSubscriptionTab] = useState("overview");
   const [subscriptionDetails, setSubscriptionDetails] = useState<SubscriptionDetails | null>(null);
@@ -127,6 +131,51 @@ function SubscriptionsPage() {
     })();
     return () => { cancelled = true; };
   }, [details?.id, canReadPayments]);
+
+  useEffect(() => {
+    if (!details || !can("bookings.assign") || !can("cleaners.read")) {
+      setAssignmentCleaners([]);
+      return;
+    }
+    let active = true;
+    void Promise.all([cleanersApi.list({ status: "active" }), financeSettingsApi.get()]).then(([rows, setting]) => {
+      if (active) {
+        setAssignmentCleaners(rows.filter((cleaner) => cleaner.status === "active"));
+        setCommissionRate(Number(setting.commission_rate_percent));
+      }
+    }).catch((cause) => {
+      if (active) setVisitsError(cause instanceof Error ? cause.message : "Unable to load active cleaners.");
+    });
+    return () => { active = false; };
+  }, [details?.id, can]);
+
+  const assignCleanerToSubscription = async () => {
+    if (!subscriptionCleanerId || commissionRate == null) return;
+    const eligible = visits.filter((visit) => ["awaiting_assignment", "assigned"].includes(visit.status));
+    if (!eligible.length) {
+      setVisitsError("This subscription has no sessions ready for cleaner assignment yet. Payment must be confirmed first.");
+      return;
+    }
+    if (eligible.some((visit) => (visit.team_assignments?.length ?? 0) > 1) && !window.confirm("This will replace existing cleaner teams on eligible sessions with the selected cleaner and set that cleaner’s payout to the full cleaner share. Continue?")) return;
+    setAssignmentBusy(true);
+    setVisitsError(null);
+    try {
+      for (const visit of eligible) {
+        const payoutCents = Math.round(Number(visit.quoted_price) * (100 - commissionRate));
+        await bookingsApi.assignTeam(visit.id, [{ cleaner_id: subscriptionCleanerId, payout_amount: payoutCents / 100 }], `Assigned as subscription team for ${details?.subscription_name || "recurring plan"}.`);
+      }
+      if (details) {
+        const updated = await servicesApi.subscriptionDetails(details.id);
+        setSubscriptionDetails(updated);
+        setVisits(updated.sessions);
+      }
+      setVisitsError(null);
+    } catch (cause) {
+      setVisitsError(cause instanceof Error ? `${cause.message} Some earlier sessions may already be assigned; refresh the plan to review them.` : "Unable to assign the cleaner to every session.");
+    } finally {
+      setAssignmentBusy(false);
+    }
+  };
 
   const initiateSessionPayment = async (visit: Booking) => {
     if (!details) return;
@@ -254,7 +303,7 @@ function SubscriptionsPage() {
       </div>
       <p className="mt-3 text-xs text-muted-foreground">Search updates results as you type. Service filters apply across all subscription records.</p>
     </Card>
-    <Card className="overflow-hidden"><div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead className="w-14">#</TableHead><TableHead>Plan</TableHead><TableHead>Customer</TableHead><TableHead>Subscription term</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Price per cycle</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{subscriptions.map((item, index) => <TableRow key={item.id}><TableCell className="font-mono text-xs text-muted-foreground">{String((page - 1) * pageSize + index + 1).padStart(2, "0")}</TableCell><TableCell className="min-w-52"><button type="button" onClick={() => openDetails(item)} className="text-left font-semibold text-blue-900 hover:underline">{item.subscription_name || "Cleaning subscription"}</button><p className="mt-1 text-xs text-muted-foreground">{item.visits_per_cycle ?? "—"} visits / {item.billing_cycle.replaceAll("_", " ")} cycle</p></TableCell><TableCell className="min-w-36">{item.customer_name || "Customer unavailable"}</TableCell><TableCell className="min-w-44"><p className="text-sm">{formatDate(item.starts_on)} – {item.ends_on ? formatDate(item.ends_on) : "Ongoing"}</p><p className="mt-1 text-xs text-muted-foreground">{item.commitment_cycles ?? "—"} cycles committed</p></TableCell><TableCell><Badge variant="outline" className={`capitalize ${statusStyles[item.status]}`}>{item.status}</Badge></TableCell><TableCell className="min-w-36 text-right"><p className="font-semibold tabular-nums">{formatMoney(item.price_per_cycle, item.currency)}</p><p className="mt-1 text-xs text-muted-foreground">per {item.billing_cycle.replaceAll("_", " ")}</p></TableCell><TableCell className="min-w-44 text-right"><Button size="sm" variant="outline" className="mr-2" onClick={() => openDetails(item)}>View</Button>{(item.status === "active" || item.status === "paused") && <Button size="sm" variant="destructive" onClick={() => void cancel(item)}>Cancel</Button>}</TableCell></TableRow>)}{!listLoading && !subscriptions.length && <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">No matching subscriptions found. Try changing the search or service filter.</TableCell></TableRow>}{listLoading && <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">Loading subscriptions…</TableCell></TableRow>}</TableBody></Table></div><div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3"><p className="text-sm text-muted-foreground">{total === 0 ? "No subscriptions" : `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} of ${total}`}</p><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1 || listLoading} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button><span className="min-w-20 text-center text-sm text-muted-foreground">Page {page} of {Math.max(1, Math.ceil(total / pageSize))}</span><Button size="sm" variant="outline" disabled={page >= Math.ceil(total / pageSize) || listLoading} onClick={() => setPage((current) => current + 1)}>Next</Button></div></div></Card>
+    <Card className="overflow-hidden"><div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead className="w-14">#</TableHead><TableHead>Plan</TableHead><TableHead>Customer</TableHead><TableHead>Subscription term</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Price per cycle</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{subscriptions.map((item, index) => <TableRow key={item.id}><TableCell className="font-mono text-xs text-muted-foreground">{String((page - 1) * pageSize + index + 1).padStart(2, "0")}</TableCell><TableCell className="min-w-52"><button type="button" onClick={() => openDetails(item)} className="text-left font-semibold text-blue-900 hover:underline">{item.subscription_name || "Cleaning subscription"}</button><p className="mt-1 text-xs text-muted-foreground">{item.visits_per_cycle ?? "—"} visits / {item.billing_cycle.replaceAll("_", " ")} cycle · {item.visit_count ?? 0} session records</p></TableCell><TableCell className="min-w-36">{item.customer_name || "Customer unavailable"}</TableCell><TableCell className="min-w-44"><p className="text-sm">{formatDate(item.starts_on)} – {item.ends_on ? formatDate(item.ends_on) : "Ongoing"}</p><p className="mt-1 text-xs text-muted-foreground">{item.commitment_cycles ?? "—"} cycles committed</p></TableCell><TableCell><Badge variant="outline" className={`capitalize ${statusStyles[item.status]}`}>{item.status}</Badge></TableCell><TableCell className="min-w-36 text-right"><p className="font-semibold tabular-nums">{formatMoney(item.price_per_cycle, item.currency)}</p><p className="mt-1 text-xs text-muted-foreground">per {item.billing_cycle.replaceAll("_", " ")}</p></TableCell><TableCell className="min-w-44 text-right"><Button size="sm" variant="outline" className="mr-2" onClick={() => openDetails(item)}>View</Button>{(item.status === "active" || item.status === "paused") && <Button size="sm" variant="destructive" onClick={() => void cancel(item)}>Cancel</Button>}</TableCell></TableRow>)}{!listLoading && !subscriptions.length && <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">No matching subscriptions found. Try changing the search or service filter.</TableCell></TableRow>}{listLoading && <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">Loading subscriptions…</TableCell></TableRow>}</TableBody></Table></div><div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3"><p className="text-sm text-muted-foreground">{total === 0 ? "No subscriptions" : `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} of ${total}`}</p><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1 || listLoading} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button><span className="min-w-20 text-center text-sm text-muted-foreground">Page {page} of {Math.max(1, Math.ceil(total / pageSize))}</span><Button size="sm" variant="outline" disabled={page >= Math.ceil(total / pageSize) || listLoading} onClick={() => setPage((current) => current + 1)}>Next</Button></div></div></Card>
 
     <Dialog open={details !== null} onOpenChange={(value) => { if (!value) setDetails(null); }}>
       <DialogContent className="flex h-[min(760px,88vh)] max-w-4xl flex-col overflow-hidden">
@@ -271,14 +320,14 @@ function SubscriptionsPage() {
             <dl className="grid gap-4 rounded-xl border p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">{[["Visits per cycle", details.visits_per_cycle], ["Commitment", `${details.commitment_cycles} cycles`], ["Starts", formatDate(details.starts_on)], ["Ends", details.ends_on ? formatDate(details.ends_on) : "Ongoing"], ["Next service", ["cancelled", "completed"].includes(details.status) ? "No upcoming visit" : formatDate(details.next_service_date)], ["Monthly visit days", details.session_days_of_month?.length ? details.session_days_of_month.map(ordinal).join(", ") : "Not applicable"]].map(([label, value]) => <div key={String(label)}><dt className="text-muted-foreground">{label}</dt><dd className="mt-1 font-medium">{value ?? "—"}</dd></div>)}</dl>
           </TabsContent>
           <TabsContent value="sessions" forceMount className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 data-[state=inactive]:hidden">
-            <div className="flex flex-wrap items-end justify-between gap-2"><div><h3 className="font-semibold">Subscription sessions</h3><p className="mt-1 text-sm text-muted-foreground">Schedules, cleaner assignments, and each session’s status history.</p></div><Badge variant="outline">{visits.length} total</Badge></div>
+            <div className="flex flex-wrap items-end justify-between gap-3"><div><h3 className="font-semibold">Subscription sessions</h3><p className="mt-1 text-sm text-muted-foreground">Assign one cleaner across the subscription’s generated sessions, or manage sessions individually.</p></div><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{visits.length} total</Badge>{can("bookings.assign") && can("cleaners.read") && can("commissions.read") && <><select aria-label="Cleaner for all eligible sessions" value={subscriptionCleanerId} onChange={(event) => setSubscriptionCleanerId(event.target.value)} className="h-9 min-w-48 rounded-md border border-input bg-background px-3 text-sm"><option value="">Choose active cleaner</option>{assignmentCleaners.filter((cleaner) => cleaner.is_available || visits.some((visit) => visit.cleaner?.id === cleaner.id || visit.team_assignments?.some((item) => item.cleaner_id === cleaner.id))).map((cleaner) => <option key={cleaner.id} value={cleaner.id}>{cleaner.full_name} · {cleaner.service_area || "Area not set"}</option>)}</select><Button size="sm" disabled={assignmentBusy || !subscriptionCleanerId || commissionRate == null || visitsLoading} onClick={() => void assignCleanerToSubscription()}>{assignmentBusy ? <><Loader2 className="mr-2 size-4 animate-spin" />Assigning…</> : "Assign to subscription"}</Button></>}</div></div>
             {visitsLoading ? <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">Loading subscription sessions…</div> : visitsError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{visitsError}</p> : visits.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">No sessions have been generated for this subscription yet.</div> : visits.map((visit) => {
               const latestPayment = payments.find((payment) => payment.booking_id === visit.id);
               const retryablePayment = latestPayment && ["failed", "timed_out"].includes(latestPayment.status);
               const activePayment = latestPayment && ["initiated", "pending"].includes(latestPayment.status);
               const paymentStatusReady = !canReadPayments || !paymentsLoading;
               const canPay = canUpdatePayments && paymentStatusReady && details.status === "active" && ["pending", "awaiting_payment", "payment_failed"].includes(visit.status) && (!latestPayment || retryablePayment);
-              return <article key={visit.id} className="overflow-hidden rounded-xl border bg-card shadow-sm"><div className="flex flex-wrap items-start justify-between gap-3 bg-slate-50/80 p-4"><div><p className="font-semibold">{new Date(visit.scheduled_for).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}</p><p className="mt-1 text-xs text-muted-foreground">Cycle {visit.cycle_number ?? 1} · Session {visit.session_number ?? "—"}</p></div><Badge variant="secondary" className="capitalize">{visit.status.replaceAll("_", " ")}</Badge></div><div className="space-y-3 p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs text-muted-foreground">Assigned cleaner</p><p className="mt-0.5 font-medium">{visit.cleaner?.full_name || "Not assigned"}</p></div><div className="text-left sm:text-right"><p className="text-xs text-muted-foreground">Session amount</p><p className="mt-0.5 font-semibold">{formatMoney(visit.quoted_price, visit.currency)}</p></div></div>
+              return <article key={visit.id} className="overflow-hidden rounded-xl border bg-card shadow-sm"><div className="flex flex-wrap items-start justify-between gap-3 bg-slate-50/80 p-4"><div><p className="font-semibold">{new Date(visit.scheduled_for).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}</p><p className="mt-1 text-xs text-muted-foreground">Cycle {visit.cycle_number ?? 1} · Session {visit.session_number ?? "—"}</p></div><Badge variant="secondary" className="capitalize">{visit.status.replaceAll("_", " ")}</Badge></div><div className="space-y-3 p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs text-muted-foreground">Assigned cleaner</p><p className="mt-0.5 font-medium">{visit.team_assignments?.length ? visit.team_assignments.map((item) => `${item.cleaner.full_name} (${formatMoney(item.payout_amount, visit.currency)})`).join(", ") : visit.cleaner?.full_name || "Not assigned"}</p></div><div className="text-left sm:text-right"><p className="text-xs text-muted-foreground">Session amount</p><p className="mt-0.5 font-semibold">{formatMoney(visit.quoted_price, visit.currency)}</p></div></div>
                 {canPay && <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/70 p-3"><div className="flex items-start gap-2.5"><span className="rounded-md bg-blue-100 p-2 text-blue-700"><Smartphone className="size-4" /></span><div><p className="text-sm font-semibold text-blue-950">Collect payment by M-Pesa</p><p className="mt-0.5 text-xs text-blue-800/80">Enter the phone number that should receive the STK prompt.</p></div></div><div className="flex flex-col gap-2 sm:flex-row"><Input type="tel" inputMode="tel" autoComplete="tel" aria-label="M-Pesa phone number" placeholder="e.g. 0712 345 678 or +254 712 345 678" value={paymentPhones[visit.id] ?? ""} onChange={(event) => { setPaymentPhones((current) => ({ ...current, [visit.id]: event.target.value })); setPaymentError(null); }} className="bg-white sm:max-w-sm" /><Button size="sm" className="gap-2 bg-blue-700 text-white hover:bg-blue-800" disabled={paymentAction === visit.id || (paymentPhones[visit.id] ?? "").trim().length < 10} onClick={() => void initiateSessionPayment(visit)}>{paymentAction === visit.id ? <><Loader2 className="size-4 animate-spin" />Sending request…</> : <><CreditCard className="size-4" />Send STK push</>}</Button></div></div>}
                 {activePayment && <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">An M-Pesa payment request is already in progress for this session.</p>}
                 {!!visit.status_events?.length && <div className="border-t pt-3"><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Session history</p><div className="space-y-2">{visit.status_events.map((event, index) => <div key={`${event.created_at}-${index}`} className="flex justify-between gap-3 text-xs"><span className="capitalize">{(event.to_status ?? event.status ?? "Update").replaceAll("_", " ")}{event.note ? ` · ${event.note}` : ""}</span><span className="shrink-0 text-muted-foreground">{formatDate(event.created_at)}</span></div>)}</div></div>}

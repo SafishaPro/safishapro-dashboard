@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Bell, Search, Sparkles, LogOut, Menu, ChevronRight, ShieldCheck } from "lucide-react";
+import { Bell, Search, LogOut, Menu, ChevronRight, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { usersApi } from "@/lib/api";
 
@@ -50,11 +50,11 @@ function DashLayout() {
     <div className="flex h-screen overflow-hidden bg-background">
       {/* Sidebar */}
       <aside className="hidden h-screen w-[17rem] shrink-0 flex-col border-r border-blue-950/30 bg-gradient-to-b from-[#123b74] via-[#10366b] to-[#0c2d5d] text-white md:flex">
-        <div className="flex h-[4.5rem] items-center gap-3 border-b border-white/10 px-5">
-          <div className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-500 shadow-md shadow-blue-950/30 ring-1 ring-white/20">
-            <Sparkles className="size-5 text-white" />
+        <div className="flex h-[5.25rem] items-center gap-3 border-b border-white/10 px-5">
+          <div className="grid size-[4.25rem] shrink-0 place-items-center rounded-xl bg-white p-1 shadow-md shadow-blue-950/30">
+            <img src="/images/clean-match-logo.png" alt="Clean Match" className="h-full w-full object-contain" />
           </div>
-          <div className="min-w-0"><div className="truncate text-sm font-bold tracking-wide text-white">CLEAN MATCH</div><div className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-blue-50/90">Operations console</div></div>
+          <div className="min-w-0"><div className="truncate text-xs font-bold tracking-wide text-white">Admin portal</div><div className="mt-1 text-[10px] font-medium text-blue-50/80">Operations console</div></div>
         </div>
         <nav aria-label="Main navigation" className="sidebar-nav flex-1 space-y-5 overflow-y-auto px-3 py-5">
           {sections.map(([section, list]) => (
@@ -71,7 +71,7 @@ function DashLayout() {
                         aria-current={active ? "page" : undefined}
                         className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150 ${
                           active
-                            ? "bg-blue-500 font-semibold text-white shadow-md shadow-blue-950/25 ring-1 ring-blue-300/30 before:absolute before:bottom-2 before:left-0 before:top-2 before:w-0.5 before:rounded-full before:bg-sky-200"
+                            ? "bg-[#087b58] font-semibold text-white shadow-md shadow-blue-950/25 ring-1 ring-emerald-200/35 before:absolute before:bottom-2 before:left-0 before:top-2 before:w-0.5 before:rounded-full before:bg-emerald-200"
                             : "text-white/95 hover:bg-white/15 hover:text-white"
                         }`}
                       >
@@ -100,7 +100,7 @@ function DashLayout() {
               {sections.map(([section, list], index) => <div key={section}>
                 {index > 0 && <DropdownMenuSeparator className="my-2" />}
                 <DropdownMenuLabel className="px-2 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">{section}</DropdownMenuLabel>
-                {list.map((item) => { const Icon = item.icon; const active = pathname === item.to || pathname.startsWith(`${item.to}/`); return <DropdownMenuItem key={item.to} asChild className={active ? "bg-blue-50 font-semibold text-blue-700" : ""}><Link to={item.to}><Icon className="mr-2 size-4" />{item.label}</Link></DropdownMenuItem>; })}
+                {list.map((item) => { const Icon = item.icon; const active = pathname === item.to || pathname.startsWith(`${item.to}/`); return <DropdownMenuItem key={item.to} asChild className={active ? "bg-emerald-50 font-semibold text-emerald-800" : ""}><Link to={item.to}><Icon className="mr-2 size-4" />{item.label}</Link></DropdownMenuItem>; })}
               </div>)}
             </DropdownMenuContent>
           </DropdownMenu>

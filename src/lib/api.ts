@@ -250,6 +250,7 @@ export type Booking = {
   service_name: string;
   package_name: string | null;
   cleaner: { id: string; full_name: string; phone: string | null; rating: number | null } | null;
+  team_assignments?: Array<{ cleaner_id: string; cleaner: { id: string; full_name: string; phone: string | null; rating: number | null }; payout_amount: string | number; assigned_at: string }>;
   assigned_at?: string | null;
   assignment_status?: "not_ready" | "awaiting_assignment" | "assigned";
   recurring_plan?: Subscription | null;
@@ -309,6 +310,17 @@ export type Payment = {
     note: string | null;
     created_at: string;
   }>;
+};
+export type MpesaTransactionLookup = {
+  id: string;
+  booking_id: string | null;
+  receipt_number: string;
+  status: "submitting" | "queued" | "verified" | "needs_review" | "not_found" | "failed" | "timed_out" | string;
+  result_code: string | null;
+  result_description: string | null;
+  details: Record<string, string | number | null>;
+  requested_at: string;
+  completed_at: string | null;
 };
 export type Payout = {
   id: string;
@@ -917,6 +929,8 @@ export const bookingsApi = {
       `/bookings/${id}/assignment`,
       json("PUT", { cleaner_id, ...(note ? { note } : {}) }),
     ),
+  assignTeam: (id: string, cleaners: Array<{ cleaner_id: string; payout_amount: number }>, note?: string) =>
+    request<Booking>(`/bookings/${id}/team-assignment`, json("PUT", { cleaners, ...(note ? { note } : {}) })),
   packageSummary: (params: Record<string, string>) =>
     request<Record<string, unknown>>(`/bookings/package-summary${query(params)}`),
   focusedSession: () =>
@@ -998,6 +1012,13 @@ export const paymentsApi = {
       ...(phone_number ? { phone_number } : {}),
     })),
   refresh: (id: string) => request<Payment>(`/payments/${id}/refresh`, json("POST", {})),
+  verifyMpesaReceipt: (receipt_number: string, booking_id?: string) =>
+    request<MpesaTransactionLookup>("/payments/mpesa/transaction-status", json("POST", {
+      receipt_number,
+      ...(booking_id ? { booking_id } : {}),
+    })),
+  getMpesaReceiptLookup: (lookupId: string) =>
+    request<MpesaTransactionLookup>(`/payments/mpesa/transaction-status/${lookupId}`),
   retryStk: (booking_id: string, phone_number: string) =>
     request<Payment>("/payments", json("POST", { booking_id, phone_number, use_wallet: false })),
   markBookingPaid: (

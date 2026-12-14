@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, CircleCheck, Clock3, CreditCard, RefreshCw, Search } from "lucide-react";
+import { CircleAlert, CircleCheck, Clock3, CreditCard, RefreshCw, Search, ShieldCheck, X } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getStoredSession, paymentsApi, type Payment } from "@/lib/api";
+import { getStoredSession, paymentsApi, type MpesaTransactionLookup, type Payment } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 
@@ -34,7 +34,33 @@ function PaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [socketCheck, setSocketCheck] = useState<"idle" | "checking" | "success" | "failed">("idle");
   const [socketMessage, setSocketMessage] = useState<string | null>(null);
+  const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
+  const [receiptCode, setReceiptCode] = useState("");
+  const [receiptLookup, setReceiptLookup] = useState<MpesaTransactionLookup | null>(null);
+  const [verifyingReceipt, setVerifyingReceipt] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const requestSequence = useRef(0);
+  const canVerifyPayments = can("payments.verify");
+  const lookupFinished = Boolean(receiptLookup && ["verified", "needs_review", "not_found", "failed", "timed_out"].includes(receiptLookup.status));
+
+  const verifyReceipt = async () => {
+    const code = receiptCode.trim().toUpperCase();
+    if (!code) {
+      setLookupError("Enter the M-Pesa receipt code first.");
+      return;
+    }
+    try {
+      setVerifyingReceipt(true);
+      setLookupError(null);
+      setReceiptLookup(null);
+      const result = await paymentsApi.verifyMpesaReceipt(code, selectedPayment?.booking_id);
+      setReceiptLookup(result);
+    } catch (cause) {
+      setLookupError(cause instanceof Error ? cause.message : "Safaricom could not check this receipt.");
+    } finally {
+      setVerifyingReceipt(false);
+    }
+  };
 
   const load = async () => {
     if (!can("payments.read")) return;
@@ -68,6 +94,22 @@ function PaymentsPage() {
       if (requestId === requestSequence.current) setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!receiptLookup || ["verified", "needs_review", "not_found", "failed", "timed_out"].includes(receiptLookup.status)) return;
+    const timer = window.setInterval(() => {
+      void paymentsApi.getMpesaReceiptLookup(receiptLookup.id).then((result) => {
+        setReceiptLookup(result);
+        if (result.status === "verified" && result.booking_id) {
+          toast.success("Safaricom verified the receipt and the booking payment is updated.");
+          void load();
+        }
+      }).catch((cause) => {
+        setLookupError(cause instanceof Error ? cause.message : "Unable to retrieve the verification result.");
+      });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [receiptLookup?.id, receiptLookup?.status]);
 
   useEffect(() => {
     if (search.trim().length === 1) {
@@ -189,6 +231,31 @@ function PaymentsPage() {
       </div>
     </Card>
 
+    {canVerifyPayments && <Card id="mpesa-receipt-check" className="overflow-hidden border-primary/20">
+      <div className="flex items-start gap-3 px-5 py-5">
+        <span className="rounded-lg bg-primary/10 p-2 text-primary"><ShieldCheck className="h-5 w-5" /></span>
+        <div className="min-w-0 flex-1">
+          <h2 className="font-semibold">Check an M-Pesa payment</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Search by customer name in the payment history below, select their booking if available, then enter the receipt code. Safaricom checks the receipt and updates a matching open payment.</p>
+          {selectedPayment && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border bg-background px-3 py-2 text-sm">
+            <span className="font-medium">Selected: {selectedPayment.customer_name}</span>
+            <span className="text-muted-foreground">{selectedPayment.booking_invoice} · {selectedPayment.currency} {Number(selectedPayment.external_amount ?? selectedPayment.amount).toLocaleString()} · {selectedPayment.status.replaceAll("_", " ")}</span>
+            <Button type="button" size="icon" variant="ghost" className="ml-auto h-7 w-7" aria-label="Clear selected payment" onClick={() => setSelectedPayment(null)}><X className="h-4 w-4" /></Button>
+          </div>}
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <Input aria-label="M-Pesa receipt code" autoComplete="off" placeholder="Enter M-Pesa receipt code, e.g. UL3FZ4K5W1" value={receiptCode} onChange={(event) => setReceiptCode(event.target.value.toUpperCase())} onKeyDown={(event) => { if (event.key === "Enter") void verifyReceipt(); }} />
+            <Button type="button" className="shrink-0 gap-2" onClick={() => void verifyReceipt()} disabled={verifyingReceipt || !receiptCode.trim()}><ShieldCheck className={`h-4 w-4 ${verifyingReceipt ? "animate-pulse" : ""}`} />{verifyingReceipt ? "Sending check…" : "Check with Safaricom"}</Button>
+          </div>
+          {lookupError && <p role="alert" className="mt-2 text-sm text-destructive">{lookupError}</p>}
+          {receiptLookup && <div role="status" aria-live="polite" className={`mt-3 rounded-lg border px-3 py-3 text-sm ${receiptLookup.status === "verified" ? "border-emerald-300 bg-emerald-50 text-emerald-900" : lookupFinished ? "border-amber-300 bg-amber-50 text-amber-950" : "border-blue-200 bg-blue-50 text-blue-950"}`}>
+            <div className="flex items-center gap-2 font-semibold"><Badge variant={receiptLookup.status === "verified" ? "success" : "secondary"} className="capitalize">{receiptLookup.status.replaceAll("_", " ")}</Badge>{receiptLookup.status === "verified" ? "Receipt verified" : lookupFinished ? "Check needs follow-up" : "Waiting for Safaricom"}</div>
+            <p className="mt-1">{receiptLookup.result_description || (receiptLookup.status === "queued" ? "Safaricom is checking the receipt. This usually returns shortly." : "Safaricom's response is being processed.")}</p>
+            {Object.entries(receiptLookup.details ?? {}).filter(([key, value]) => value != null && key !== "DebitAccountBalance").map(([key, value]) => <span key={key} className="mr-3 mt-2 inline-block text-xs"><span className="font-medium">{key.replaceAll(/([A-Z])/g, " $1").trim()}:</span> {String(value)}</span>)}
+          </div>}
+        </div>
+      </div>
+    </Card>}
+
     <Card className="overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4">
         <div className="min-w-0 flex-1"><h2 className="font-semibold">Payment history</h2><p className="mt-1 text-sm text-muted-foreground">Payment identifiers, customer, receipt, and amount.</p><div className="relative mt-4 max-w-xl"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input className="pl-9" aria-label="Search by invoice number, customer name, or payment reference" placeholder="Search invoice number, customer name, or payment reference…" value={search} onChange={(event) => { requestSequence.current += 1; setSearch(event.target.value); setError(null); setLoading(true); }} /></div>{search.trim().length === 1 && <p className="mt-2 text-xs text-muted-foreground">Enter at least 2 characters to search.</p>}</div>
@@ -196,7 +263,7 @@ function PaymentsPage() {
       </div>
       <div className="overflow-x-auto">
         <Table>
-          <TableHeader><TableRow className="bg-muted/40"><TableHead className="w-14">#</TableHead><TableHead className="whitespace-nowrap">Payment date</TableHead><TableHead>Customer</TableHead><TableHead>Payment reference</TableHead><TableHead>Invoice no.</TableHead><TableHead>Provider</TableHead><TableHead>Receipt</TableHead><TableHead>Payment status</TableHead><TableHead className="text-right">Amount</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow className="bg-muted/40"><TableHead className="w-14">#</TableHead><TableHead className="whitespace-nowrap">Payment date</TableHead><TableHead>Customer</TableHead><TableHead>Payment reference</TableHead><TableHead>Invoice no.</TableHead><TableHead>Provider</TableHead><TableHead>Receipt</TableHead><TableHead>Payment status</TableHead><TableHead className="text-right">Amount</TableHead>{canVerifyPayments && <TableHead>Action</TableHead>}</TableRow></TableHeader>
           <TableBody>
             {payments.map((payment, index) => <TableRow key={payment.id}>
               <TableCell className="w-14 font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</TableCell>
@@ -208,9 +275,10 @@ function PaymentsPage() {
               <TableCell className="min-w-28 font-mono text-xs">{payment.receipt_number || "—"}</TableCell>
               <TableCell><Badge variant={paymentVariant(payment.status)} className="capitalize">{payment.status.replaceAll("_", " ")}</Badge></TableCell>
               <TableCell className="whitespace-nowrap text-right font-semibold">{payment.currency} {Number(payment.amount).toLocaleString()}</TableCell>
+              {canVerifyPayments && <TableCell><Button type="button" variant="outline" size="sm" disabled={payment.provider !== "mpesa" || payment.status === "successful"} onClick={() => { setSelectedPayment(payment); setReceiptCode(payment.receipt_number || ""); setReceiptLookup(null); setLookupError(null); document.getElementById("mpesa-receipt-check")?.scrollIntoView({ behavior: "smooth", block: "center" }); }}>{payment.provider !== "mpesa" ? "M-Pesa only" : payment.status === "successful" ? "Paid" : "Check receipt"}</Button></TableCell>}
             </TableRow>)}
-            {!loading && !payments.length && <TableRow><TableCell colSpan={9} className="h-40 text-center"><div className="mx-auto flex max-w-sm flex-col items-center gap-2"><div className="rounded-full bg-muted p-3"><CreditCard className="h-5 w-5 text-muted-foreground" /></div><p className="font-medium">No payments found</p><p className="text-sm text-muted-foreground">Try a different search or adjust the payment filters.</p></div></TableCell></TableRow>}
-            {loading && !payments.length && <TableRow><TableCell colSpan={9} className="h-32 text-center text-sm text-muted-foreground">Loading payments…</TableCell></TableRow>}
+            {!loading && !payments.length && <TableRow><TableCell colSpan={canVerifyPayments ? 10 : 9} className="h-40 text-center"><div className="mx-auto flex max-w-sm flex-col items-center gap-2"><div className="rounded-full bg-muted p-3"><CreditCard className="h-5 w-5 text-muted-foreground" /></div><p className="font-medium">No payments found</p><p className="text-sm text-muted-foreground">Try a different search or adjust the payment filters.</p></div></TableCell></TableRow>}
+            {loading && !payments.length && <TableRow><TableCell colSpan={canVerifyPayments ? 10 : 9} className="h-32 text-center text-sm text-muted-foreground">Loading payments…</TableCell></TableRow>}
           </TableBody>
         </Table>
       </div>

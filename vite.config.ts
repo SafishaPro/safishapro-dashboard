@@ -12,7 +12,7 @@ export default defineConfig({
     server: {
       proxy: {
         "/api": {
-          target: "https://api.clean-match.co.ke",
+          target: "http://192.168.0.106:8000",
           changeOrigin: true,
           ws: true,
           // Keep this relaxation in Vite dev only; production verifies TLS.
